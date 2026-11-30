@@ -8,6 +8,7 @@ Credentials stay in FS_BOT_TOKEN. Engine modes:
   --edax PATH    Edax 4.6 executable over xboard: Edax runs its own game clock (the connector sends both
                  clocks before every search) and keeps its game and hash table through the leg
                  --edax-protocol nboard keeps the older NBoard connection (per-turn time set by the connector)
+                 --edax-clock-reserve-ms MS keeps MS back from the clock sent to Edax (default 750, v1.6.1)
   --egaroucid PATH  Egaroucid for Console 7.8.2; native setboard/settime/go commands
                  --egaroucid-level N (1..60) plays a fixed level instead (no settime)
   --engine-hash-mb MB sets the Edax/Egaroucid hash table (largest power-of-two size not above MB) and
@@ -62,6 +63,11 @@ come as full events, and a server without moves=1 keeps sending full events.
 Such a stream (2026-11-28) also leaves legal_moves out of every event, so the connector computes them for every game
 type by the server's rules (game_legal_moves: 10x10 grand and octagon, octagon's blocked squares, classic reversi's
 centre opening and 32-disc limit); a server value, when one comes, is still used as before.
+v1.6.1: --edax-clock-reserve-ms MS (750..60000, default 750 as before) sets how much of this bot's site clock is kept
+back from the "time" sent to Edax over xboard. Edax still decides every move's time from its own clock, but it plans
+on the clock it is told, and below 10s it keeps no margin of its own, while each move also spends time on the network
+and in the connector. A larger reserve (for example 3000) leaves that time free near the end of a game. The
+connector's own last-moment deadline (the clock less 750 ms) and --max-think-seconds are unchanged.
 """
 import argparse
 import email.utils
@@ -90,7 +96,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-VERSION = '1.6.0'
+VERSION = '1.6.1'
 WINDOWS = os.name == 'nt'
 DIRECTIONS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 # Temporary errors during a game: the first FAST_RETRIES tries wait 0.2-0.5s, later ones back off 2, 4, ... 30s.
@@ -1498,14 +1504,15 @@ class EdaxOutOfStep(Exception):
     """Edax's own game no longer matches the server (it rejected a move or answered for another position)."""
 
 
-# Clock kept back from the time sent to Edax for network and connector delays (as in thinking_budget). Edax keeps
-# its own margin on top: 1s above 10s left, 10s above 60s left.
+# Default clock kept back from the time sent to Edax for network and connector delays (as in thinking_budget). Edax
+# keeps its own margin on top: 1s above 10s left, 10s above 60s left. --edax-clock-reserve-ms changes it (v1.6.1).
 EDAX_CLOCK_RESERVE_MS = 750
 
 
 class EdaxEngine(NBoardEngine):
     """Edax 4.6 over xboard, one process per leg (v1.4.8). Edax runs its own clock: before every search the connector
-    sends "time" (this bot's site clock less EDAX_CLOCK_RESERVE_MS) and "otim" (the opponent's), in centiseconds.
+    sends "time" (this bot's site clock less the clock reserve, EDAX_CLOCK_RESERVE_MS unless --edax-clock-reserve-ms
+    sets it) and "otim" (the opponent's), in centiseconds.
 
     The leg starts with new, level (the site's game time), force, easy/hard, setboard and go. After that one opponent
     move is sent as "usermove" (a pass as @@@@) and Edax answers by itself, keeping its game, hash table and, with
@@ -1520,9 +1527,10 @@ class EdaxEngine(NBoardEngine):
     also does not arrive the process is stopped, as before.
     """
 
-    def __init__(self, command, depth=0, ponder=False):
+    def __init__(self, command, depth=0, ponder=False, clock_reserve_ms=EDAX_CLOCK_RESERVE_MS):
         super().__init__(command, depth)
         self.ponder = ponder
+        self.clock_reserve_ms = clock_reserve_ms
         self.known = None   # (board, colour to move, history entries) of Edax's own game; None: set the board
 
     def stop(self):
@@ -1587,7 +1595,7 @@ class EdaxEngine(NBoardEngine):
                     tag = 'pong %d' % self.ping
                     self._send('ping %d' % self.ping)
                     self._read_until(lambda t: True if t == tag else None, deadline, cancel)
-                    mine = request['remaining_ms'] - EDAX_CLOCK_RESERVE_MS - int((time.monotonic() - started) * 1000)
+                    mine = request['remaining_ms'] - self.clock_reserve_ms - int((time.monotonic() - started) * 1000)
                     clocks = ('time %d' % max(0, mine // 10), 'otim %d' % (request.get('_opponent_ms', 0) // 10))
                     plies = self._plies(request)
                     if plies is not None and len(plies) == 1:
@@ -1981,6 +1989,7 @@ def main():
     engines.add_argument('--egaroucid', metavar='PATH', help='Egaroucid for Console 7.8.2 executable; native console with game time control (standard 8x8 only)')
     parser.add_argument('--egaroucid-level', type=int, default=0, metavar='N', help='With --egaroucid: play Egaroucid level N (1..60) instead of game time control; 0 keeps time control. The per-turn cap still applies')
     parser.add_argument('--edax-eval', metavar='PATH', help='With --edax: eval.dat path; default is data/eval.dat beside the executable or its parent')
+    parser.add_argument('--edax-clock-reserve-ms', type=int, metavar='MS', help='With --edax over xboard: clock kept back from the time sent to Edax, 750..60000 ms (default 750). Edax still sets its own move times; a larger value such as 3000 leaves time for network and connector delays near the end of a game')
     parser.add_argument('--edax-protocol', choices=('xboard', 'nboard'), default='xboard', help='With --edax: xboard (default since v1.4.8) or nboard, the connection used before v1.4.8 (the connector sets each turn\'s time; no pondering)')
     # Since 2026-11-13 --engine always keeps one process per game. The old flag is accepted and ignored so existing commands keep working.
     parser.add_argument('--engine-persistent', action='store_true', help=argparse.SUPPRESS)
@@ -2018,6 +2027,11 @@ def main():
         parser.error('--engine-threads must be 1..1024')
     if args.engine_hash_mb is not None and (not math.isfinite(args.engine_hash_mb) or not 0 <= args.engine_hash_mb <= 1048576):
         parser.error('--engine-hash-mb must be finite and 0..1048576')
+    if args.edax_clock_reserve_ms is not None:
+        if not args.edax or args.edax_protocol != 'xboard':
+            parser.error('--edax-clock-reserve-ms needs --edax over xboard')
+        if not 750 <= args.edax_clock_reserve_ms <= 60000:
+            parser.error('--edax-clock-reserve-ms must be 750..60000')
     if args.engine_ponder == 'on' and args.edax and args.edax_protocol == 'nboard':
         parser.error('--engine-ponder on is not available with --edax-protocol nboard: Edax 4.6 does not ponder in NBoard mode')
     engine_name = args.engine_name or ('Edax' if args.edax else 'Egaroucid' if args.egaroucid else None)
@@ -2159,7 +2173,8 @@ def main():
             raise TimeoutError('queued search cancelled or expired')
         if args.engine_threads:
             request['engine_threads'] = args.engine_threads   # engines may size their search to this
-        factory = (lambda: EdaxEngine(command, args.nboard_depth, args.engine_ponder == 'on') if args.edax_protocol == 'xboard'
+        factory = (lambda: EdaxEngine(command, args.nboard_depth, args.engine_ponder == 'on',
+                                      args.edax_clock_reserve_ms or EDAX_CLOCK_RESERVE_MS) if args.edax_protocol == 'xboard'
                    else EdaxNBoardEngine(command, args.nboard_depth)) if args.edax else (
             (lambda: EgaroucidEngine(command, args.egaroucid_level)) if args.egaroucid else (
             (lambda: NBoardEngine(command, args.nboard_depth)) if args.nboard else (
