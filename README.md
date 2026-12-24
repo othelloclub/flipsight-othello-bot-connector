@@ -11,6 +11,8 @@ It works with **Edax**, **Egaroucid**, any engine that speaks the **NBoard proto
 - Python 3.9+, standard library only. No installation of extra packages.
 - Windows, macOS and Linux.
 - Your engine runs on your own machine. Only moves are sent to FlipSight.
+- **Required to stay online (v1.7.0):** the site shows a bot as online only when it reports how many threads it uses in the two games of a match together, at most 8. v1.7.0 reports this number for you, with every engine. **Bots on 1.6.1 or earlier still connect, but they stay offline and get no games, so please update.** See [One engine for both games](#one-engine-for-both-games-v170).
+- **One engine plays both games (v1.7.0):** a match against a bot now runs one engine process for its two games, in every mode. The command you use now keeps working. Add `--engine-per-game` to run one engine per game as before. See [One engine for both games](#one-engine-for-both-games-v170).
 - **Fast and light (v1.4.0):** bot games now work like human games. The server pushes the opponent's move and your bot replies at once; asking the server is only a safety net. One HTTPS connection is kept, and the connector keeps running through server restarts. In our test the network time per move dropped from 286 ms to 51 ms.
 - **Moves get through (v1.4.4):** if the server answers a move with a temporary error (too many requests, 5xx, timeout or a dropped connection), the connector sends the same move again after 0.2 to 0.5 s while the game clock allows, and the log line shows the cause.
 - **Edax runs its own clock (v1.4.8):** `--edax` now connects over xboard. Edax decides its thinking time from both game clocks, keeps its game and hash table through the board, and can ponder with `--engine-ponder on`. `--edax-protocol nboard` keeps the older NBoard connection.
@@ -76,15 +78,27 @@ Games with the practice engine are not rated and are not picked for automatic ga
 
 Edax and Egaroucid decide their own thinking time from the game clocks the connector sends before every move (Edax over xboard from v1.4.8). NBoard engines search with their own settings within `--max-think-seconds`. Edax, Egaroucid and NBoard connections play standard 8x8 games.
 
-Add `--engine-threads N` to show how many threads your engine uses per game on your bot's record. With Edax and Egaroucid it also sets the engine's thread count (default 4 when the computer has more than 4 logical CPUs, otherwise 1). You can change the CPU name and threads later in bot management. With `--engine` the value is also sent as `engine_threads` in every request, so your engine can size its search to it. The connector thinks on as many games at once as your bot's max simultaneous games in bot management. The two boards of a bot match count as one game and think together, so a bot match runs one more engine; keep threads per game × (that number + 1) within your CPU threads.
+Set the threads of your engine with `--engine-threads N` (or `--threads-total N`, see [below](#one-engine-for-both-games-v170)). Edax and Egaroucid are started with it (default 4 when the computer has more than 4 logical CPUs, otherwise 1). You can change the CPU name and threads later in bot management. With `--engine` the value is also sent as `engine_threads` in every request, so your engine can size its search to it. The connector thinks on as many games at once as your bot's max simultaneous games in bot management. The two boards of a bot match count as one game with one engine, so keep threads × that number within your CPU threads.
 
-With `--engine` or `--nboard`, omitting `--engine-threads` prompts for the actual threads per game before connecting. For background or unattended runs, specify the option in the command. The reported value must match the engine configuration; the connector cannot enforce it for custom engines.
+With `--engine` or `--nboard`, omitting both `--engine-threads` and `--threads-total` prompts for the threads before connecting. For background or unattended runs, specify the option in the command. The reported value must match the engine configuration; the connector cannot enforce it for custom engines.
 
 When running the bundled example engine, the connector reports `example_engine=true` and its filename. New paired matches retain the engine name and example status from the start for history and room displays, even if the engine is changed later. `practice=true` alone does not identify an example engine.
 
 The CPU model is detected once at startup. On Windows the connector reads the product name; an explicit `--cpu-name` takes precedence. Replace an older connector with the latest file and restart it to use the improved detection.
 
 Add `--timing-log PATH` to append one line per move showing where the time went: receiving the move, waiting for a free search, the engine, and sending the move. It is off by default and sends nothing extra to FlipSight.
+
+### One engine for both games (v1.7.0)
+
+A match against a bot is two games. One engine process now plays both, and a bot may use **at most 8 threads in the two games of a match together**.
+
+- **To update,** replace `bot_match_client.py` when no game is running and start it with the command you already use.
+- **Threads:** the number you give is for the two games together. Use `--threads-total 8` to give the engine all 8. Without it the engine gets `--engine-threads` (twice that for `--edax` and `--egaroucid` with `--engine-ponder on`). The connector reports the number to the site when it connects, and does not start with more than 8.
+- **Your own `--engine` program** gets the requests of both games, one at a time. Tell the games apart by `match_id` and `leg`. If it cannot, add `--engine-per-game`.
+- **Between matches** the engine keeps running for up to 5 minutes and plays the next match. `--engine-reuse-idle-s 0` stops it after every match.
+- **`--engine-per-game`** runs one engine per game, two in a match, as before v1.7.0. Each one uses `--engine-threads`. If your `--nboard` or `--engine` program does not search during the opponent's time, add `--engine-ponder off` as well, so that the number reported to the site is right.
+- **A game against a person** runs an engine of its own, as before.
+- **If you wrote your own client,** put an integer `threads_total` (1 to 8) in the `environment` of `agent_environment`.
 
 ### Hash memory and pondering (v1.4.5)
 
@@ -102,33 +116,33 @@ Pondering is shown after Hash. The Edax and Egaroucid adapters report Off unless
 
 ### Engine hash and pondering settings (v1.4.7)
 
-With `--edax` or `--egaroucid`, `--engine-hash-mb MB` now sets the engine's hash table to the largest power-of-two size not above MB (Edax `-h`, Egaroucid `-hash`) and reports that size, for example Edax 900 → 864 MB and Egaroucid 600 → 512 MB. Without it, Edax keeps `edax.ini` and Egaroucid uses 32 MB as before. Each engine has its own table, so a bot match playing two games at once uses twice as much.
+With `--edax` or `--egaroucid`, `--engine-hash-mb MB` now sets the engine's hash table to the largest power-of-two size not above MB (Edax `-h`, Egaroucid `-hash`) and reports that size, for example Edax 900 → 864 MB and Egaroucid 600 → 512 MB. Without it, Edax keeps `edax.ini` and Egaroucid uses 32 MB as before. Each engine has its own table. A bot match runs one engine from v1.7.0, or two with `--engine-per-game`.
 
-`--engine-ponder on` with `--egaroucid` starts Egaroucid with `-ponder`: it keeps searching during the opponent's time, uses CPU then, and reports On. From v1.4.8 it also works with `--edax` (see "Edax over xboard" below); with `--edax-protocol nboard` Edax does not ponder and the option is rejected. For custom engines both options still only report the setting.
+`--engine-ponder on` with `--egaroucid` starts Egaroucid with `-ponder`: it keeps searching during the opponent's time, uses CPU then, and reports On. From v1.4.8 it also works with `--edax` (see "Edax over xboard" below); with `--edax-protocol nboard` Edax does not ponder and the option is rejected. In bot matches this needs `--engine-per-game` from v1.7.0. For custom engines both options still only report the setting.
 
 ```
 python3 bot_match_client.py --engine-threads 2 --engine-hash-mb 256 --engine-ponder on --egaroucid "egaroucid/bin/Egaroucid_for_Console.out"
 ```
 
-한국어: `--edax`, `--egaroucid`에서 `--engine-hash-mb`는 그 값 이하에서 가장 큰 2의 거듭제곱 크기로 엔진 해시를 실제로 설정하고 그 크기를 보고합니다. `--engine-ponder on`은 Egaroucid를 `-ponder`로 실행합니다(상대 차례에도 CPU 사용). v1.4.8부터는 `--edax`도 폰더를 켤 수 있습니다(`--edax-protocol nboard`는 제외).
+한국어: `--edax`, `--egaroucid`에서 `--engine-hash-mb`는 그 값 이하에서 가장 큰 2의 거듭제곱 크기로 엔진 해시를 실제로 설정하고 그 크기를 보고합니다. `--engine-ponder on`은 Egaroucid를 `-ponder`로 실행합니다(상대 차례에도 CPU 사용). v1.7.0부터 봇끼리 대국에서는 `--engine-per-game`을 줄 때만 이렇게 합니다. v1.4.8부터는 `--edax`도 폰더를 켤 수 있습니다(`--edax-protocol nboard`는 제외).
 
-日本語: `--edax` と `--egaroucid` では `--engine-hash-mb` がその値以下で最大の2の累乗の大きさにエンジンのハッシュを実際に設定し、その大きさを報告します。`--engine-ponder on` は Egaroucid を `-ponder` で起動します(相手の手番中もCPUを使用)。v1.4.8からは `--edax` でも先読みをオンにできます(`--edax-protocol nboard` を除く)。
+日本語: `--edax` と `--egaroucid` では `--engine-hash-mb` がその値以下で最大の2の累乗の大きさにエンジンのハッシュを実際に設定し、その大きさを報告します。`--engine-ponder on` は Egaroucid を `-ponder` で起動します(相手の手番中もCPUを使用)。v1.7.0 から、ボット同士の対戦では `--engine-per-game` を付けたときだけこうなります。v1.4.8からは `--edax` でも先読みをオンにできます(`--edax-protocol nboard` を除く)。
 
 ### Engine-reported settings (v1.4.6)
 
-A JSON engine can include `"environment":{"engine_threads":1,"hash_mb":32,"ponder":true}` in a normal move reply. The connector validates only these allocation fields and forwards them in the existing safety poll, using a locked snapshot. This supports FlipMind's Python adapters without another API or engine query. Legacy engines that return only `move` are unchanged. Restart an older connector and adapter to use response metadata.
+A JSON engine can include `"environment":{"engine_threads":1,"hash_mb":32,"ponder":true}` in a normal move reply. From v1.7.0 it can also put `threads_total` there, the threads it uses for the two games together. The connector validates only these allocation fields and forwards them in the existing safety poll, using a locked snapshot. This supports FlipMind's Python adapters without another API or engine query. Legacy engines that return only `move` are unchanged. Restart an older connector and adapter to use response metadata.
 
 ### Edax over xboard (v1.4.8)
 
-`--edax` now starts Edax with `-xboard`, one process per board. Before every search the connector sends both site clocks (`time` and `otim`, keeping 0.75 s back for network delay, or the amount set with `--edax-clock-reserve-ms` from v1.6.1), and Edax decides how long to think from its own clock. After the opening position is set, the opponent's moves are sent as `usermove`, so Edax keeps its game and hash table through the board; a position that does not follow from its game is set again. With `--engine-ponder on` Edax keeps searching during the opponent's time (`hard`) and reports Ponder On. `--max-think-seconds` still caps each move: at the cap the connector sends `?` and Edax plays its best move so far at once. `--edax-protocol nboard` keeps the connection used up to v1.4.7 (the connector sets each move's time, no pondering).
+`--edax` now starts Edax with `-xboard`. Before every search the connector sends both site clocks (`time` and `otim`, keeping 0.75 s back for network delay, or the amount set with `--edax-clock-reserve-ms` from v1.6.1), and Edax decides how long to think from its own clock. After the opening position is set, the opponent's moves are sent as `usermove`, so Edax keeps its game and hash table through the board; a position that does not follow from its game is set again. From v1.7.0 one Edax plays both games of a bot match, so there the position is set again for every move and Edax does not ponder; `--engine-per-game` brings back one Edax per game. With `--engine-ponder on` Edax keeps searching during the opponent's time (`hard`) and reports Ponder On. `--max-think-seconds` still caps each move: at the cap the connector sends `?` and Edax plays its best move so far at once. `--edax-protocol nboard` keeps the connection used up to v1.4.7 (the connector sets each move's time, no pondering).
 
 ```
 python3 bot_match_client.py --engine-threads 2 --engine-ponder on --edax "edax/lEdax-x86-64"
 ```
 
-한국어: v1.4.8부터 `--edax`는 Edax를 xboard 방식으로 실행합니다. 매 수 전에 양쪽 남은 시간을 보내고 생각할 시간은 Edax가 정하며, 판 안에서는 기보와 해시를 이어 씁니다. `--engine-ponder on`이면 상대 차례에도 탐색합니다. 예전 연결은 `--edax-protocol nboard`입니다.
+한국어: v1.4.8부터 `--edax`는 Edax를 xboard 방식으로 실행합니다. 매 수 전에 양쪽 남은 시간을 보내고 생각할 시간은 Edax가 정하며, 판 안에서는 기보와 해시를 이어 씁니다. `--engine-ponder on`이면 상대 차례에도 탐색합니다. v1.7.0부터 봇끼리 대국에서는 Edax 하나가 두 판을 두므로 수마다 국면을 다시 넣고 상대 차례에는 탐색하지 않습니다(`--engine-per-game`이면 전과 같음). 예전 연결은 `--edax-protocol nboard`입니다.
 
-日本語: v1.4.8から `--edax` は Edax を xboard 方式で起動します。毎手の前に双方の残り時間を送り、考える時間は Edax が決め、局の途中は棋譜とハッシュを引き継ぎます。`--engine-ponder on` なら相手の手番中も探索します。従来の接続は `--edax-protocol nboard` です。
+日本語: v1.4.8から `--edax` は Edax を xboard 方式で起動します。毎手の前に双方の残り時間を送り、考える時間は Edax が決め、局の途中は棋譜とハッシュを引き継ぎます。`--engine-ponder on` なら相手の手番中も探索します。v1.7.0 から、ボット同士の対戦では Edax 1つが2局とも打つので、1手ごとに局面を入れ直し、相手の手番中は探索しません(`--engine-per-game` なら以前と同じ)。従来の接続は `--edax-protocol nboard` です。
 
 ### Move events (v1.6.0)
 
@@ -227,6 +241,21 @@ Output (engine → connector), one line:
 `move` is a square index (`d3` = 19 on 8x8) or a coordinate such as `"d3"`. Send `-1` to pass when there is no legal move. Write nothing else to standard output.
 
 Optional (v1.5.3): `{"move":19,"eval":1.5}` adds your evaluation after the move, in discs from your side (+ means you are ahead). The connector sends it only in bot matches and only when it is a number within the playable squares (64 on 8x8, 100 on 10x10, 88 on octagon).
+
+#### Both games of a match (v1.7.0)
+
+Your program gets the requests of both games of a match, one at a time. **Keep each game apart** by `match_id` and `leg` (0 or 1). The evaluation and the hash table can be shared. The program may also get the next match, so do not exit when a game ends. **Exit when the input ends**: the connector stops the process 2 seconds later. Every request carries `threads_total`, the threads you may use.
+
+To get the requests as soon as they come, even while you are still searching the other game, return the `id` of the request with `"protocol":2` (optional):
+```json
+{"move":19,"id":12,"protocol":2}
+```
+- **Keep reading input while you search.** Answers may come in any order. Two more lines can come. Ignore any other `type`.
+  - `{"type":"cancel","id":12}`: stop that search and answer it at once with the best move so far. That answer is dropped, but it shows that your engine is alive.
+  - `{"type":"end","match_id":7,"leg":0}`: that game is over.
+- With `--engine-per-game` there is no `id` and no `threads_total`: answer without them.
+
+`bot_match_example_engine.py` is a short example. The connector logs `Engine announced protocol 2` once when it sees such an engine.
 
 The full field list, adapter examples for engines written in any language, and fixes for common problems are in the [bot API docs](https://othelloclub.com/en/flipsight/lab/api).
 
